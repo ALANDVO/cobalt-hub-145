@@ -37,7 +37,7 @@ Tests: `backend/test_debug14.py`
 
 ### switch-recovery — Switch statement recognition (issue #2628)
 
-Status: in_progress
+Status: done
 
 Acceptance:
 - Decompiler recognizes jump table patterns

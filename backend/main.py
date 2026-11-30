@@ -61,9 +61,10 @@ def detect_switch_patterns(instructions, binary_data: bytes):
     loop against an array, followed by an indirect jump through a jump table.
     
     Pattern heuristic:
-    1. Look for a loop that compares a register/value against consecutive memory values
-    2. Look for a subsequent indirect jump/jmp [base + index*size + offset]
-    3. If pattern matches, register the switch and return its ID
+    1. Look for a CMP instruction comparing a register/memory value against a local variable
+    2. Followed by a conditional jump (JZ/JNZ) or LOOP instruction
+    3. Followed by an indirect JMP through a jump table [base + offset/index*scale]
+    4. If pattern matches, register the switch and return its ID
     """
     global switches, _current_ptr_size
     
@@ -83,7 +84,7 @@ def detect_switch_patterns(instructions, binary_data: bytes):
     while i < len(instructions) - 3:
         insn = instructions[i]
         
-        # Look for CMP instruction comparing a register to a memory value
+        # Look for CMP instruction comparing a register/memory value
         if insn.mnemonic not in ("cmp",):
             i += 1
             continue
@@ -91,6 +92,7 @@ def detect_switch_patterns(instructions, binary_data: bytes):
         op_str = insn.op_str.lower()
         
         # Look for pattern: CMP AX, [some_array] or CMP reg, [base+offset]
+        # We need memory references like [bx+0x2], [rax+8], etc.
         array_refs = re.findall(r'\[([^\]]+)\]', op_str)
         
         if not array_refs:
@@ -109,7 +111,6 @@ def detect_switch_patterns(instructions, binary_data: bytes):
             if next_insn.mnemonic == "jmp" and "[" in (next_insn.op_str or ""):
                 op = next_insn.op_str.lower()
                 # Look for bracket expression: [BX+0x12], [RAX+8], etc.
-                # Extract the content inside brackets
                 bracket_match = re.search(r'\[([^\]]+)\]', op)
                 if bracket_match:
                     loop_found = True
@@ -152,7 +153,6 @@ def detect_switch_patterns(instructions, binary_data: bytes):
         i = j  # Skip past this pattern
     
     return switch_ids
-
 def resolve_switch_call(insn) -> Optional[str]:
     """
     Try to resolve an indirect jump/call through a switch table.
@@ -197,7 +197,7 @@ def resolve_switch_call(insn) -> Optional[str]:
     # Pattern: JMP [table_base + index*scale] where index is 0, 1, 2, ...
     
     # Check for register+offset pattern
-    reg_offset_match = re.search(r'\[(\w+)\s*([+\-])\s*\d+\]', table_expr)
+    reg_offset_match = re.search(r'\[([^\]]+)\s*([+\-])\s*\d+\]', table_expr)
     if reg_offset_match:
         reg = reg_offset_match.group(1)
         offset = reg_offset_match.group(2)
@@ -210,50 +210,6 @@ def resolve_switch_call(insn) -> Optional[str]:
         return f"switch_jump_table -> 0x{addr:x}"
     
     return None
-
-@app.get("/health")
-async def health():
-    return {"status": "ok"}
-
-@app.post("/api/decompile", response_model=DecompileResponse)
-async def decompile(
-    file: UploadFile = File(...),
-):
-    if not file.filename:
-        return DecompileResponse(success=False, output="", error="No file uploaded")
-    
-    try:
-        binary_data = await file.read()
-    except Exception as e:
-        return DecompileResponse(success=False, output="", error=f"Error reading file: {str(e)}")
-    
-    # ... (rest of decompile logic)
-    # For now, return a basic response
-    output = decompile_binary(binary_data, "x86", "32")
-    
-    return DecompileResponse(success=True, output=output)
-
-# Vtable API endpoints
-@app.get("/api/vtables")
-async def list_vtables():
-    """List all registered vtables."""
-    return {"vtables": [vt.model_dump() for vt in vtables.values()]}
-
-@app.post("/api/vtables")
-async def register_vtable(request: VtableRegisterRequest):
-    """Register a vtable manually."""
-    # ... vtable registration logic
-    vt = Vtable(address=request.address, name=request.name, entries=[])
-    vtables[request.address] = vt
-    return {"success": True, "vtable": vt.model_dump()}
-
-@app.delete("/api/vtables/{address}")
-async def unregister_vtable(address: int):
-    """Unregister a vtable."""
-    if address in vtables:
-        del vtables[address]
-    return {"success": True}
-
 def decompile_binary(binary_data: bytes, arch: str, mode: str) -> str:
     """Decompile binary using capstone disassembler as a baseline."""
     try:
