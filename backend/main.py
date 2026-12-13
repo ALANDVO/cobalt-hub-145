@@ -59,12 +59,6 @@ def detect_switch_patterns(instructions, binary_data: bytes):
     
     Based on issue #2628: recognizes switch statements that use a comparison
     loop against an array, followed by an indirect jump through a jump table.
-    
-    Pattern heuristic:
-    1. Look for a CMP instruction comparing a register/memory value against a local variable
-    2. Followed by a conditional jump (JZ/JNZ) or LOOP instruction
-    3. Followed by an indirect JMP through a jump table [base + offset/index*scale]
-    4. If pattern matches, register the switch and return its ID
     """
     global switches, _current_ptr_size
     
@@ -153,6 +147,83 @@ def detect_switch_patterns(instructions, binary_data: bytes):
         i = j  # Skip past this pattern
     
     return switch_ids
+
+def detect_jmp_call_recovery(instructions) -> List[Dict]:
+    """
+    Detect PUSH immediate + JMP target patterns that are equivalent to CALL.
+    
+    Based on issue #5747: when a function call is made using a JMP instruction
+    together with a previous PUSH of the return address, the decompiler should
+    recognize this as a CALL with proper return address handling.
+    
+    Pattern: PUSH imm32 / JMP rel32 (or JMP target)
+    This is equivalent to: CALL target (with return address = pushed value)
+    """
+    global switches
+    recoveries = []
+    
+    i = 0
+    while i < len(instructions) - 1:
+        insn = instructions[i]
+        next_insn = instructions[i + 1]
+        
+        # Look for PUSH immediate followed by JMP
+        if insn.mnemonic == 'push':
+            # Check if next instruction is JMP
+            if next_insn.mnemonic == 'jmp':
+                # Extract the PUSH value (return address)
+                push_op = insn.op_str.lower()
+                push_val_match = re.search(r'0x([0-9a-f]+)', push_op)
+                if push_val_match:
+                    push_addr = int(push_val_match.group(1), 16)
+                else:
+                    num_match = re.search(r'([0-9a-f]+)$', push_op)
+                    if num_match:
+                        push_addr = int(num_match.group(1), 16)
+                    else:
+                        i += 1
+                        continue
+                
+                # The JMP target
+                jmp_op = next_insn.op_str.lower()
+                jmp_target_match = re.search(r'0x([0-9a-f]+)', jmp_op)
+                if jmp_target_match:
+                    jmp_addr = int(jmp_target_match.group(1), 16)
+                else:
+                    jmp_addr = 0
+                
+                # Register this as a jmp-call recovery
+                recovery_id = len(switches) + len(recoveries)
+                recoveries.append({
+                    'id': recovery_id,
+                    'push_address': push_addr,
+                    'jmp_target': jmp_addr,
+                    'push_insn_address': insn.address,
+                    'jmp_insn_address': next_insn.address,
+                })
+                
+                # Skip past the JMP instruction
+                i += 2
+                continue
+        
+        i += 1
+    
+    return recoveries
+
+def resolve_jmp_call_recovery(insn, recoveries) -> Optional[str]:
+    """
+    Given an instruction, check if it's part of a PUSH+JMP recovery pattern
+    and return the resolved call information.
+    """
+    for rec in recoveries:
+        # Check if this insn is the JMP part of the pattern
+        if rec['jmp_insn_address'] == insn.address:
+            return f"call_recovery -> PUSH 0x{rec['push_address']:x}; JMP 0x{rec['jmp_target']:x}"
+        # Check if this insn address matches the push
+        if rec['push_insn_address'] == insn.address:
+            return f"call_recovery -> PUSH 0x{rec['push_address']:x}; JMP 0x{rec['jmp_target']:x}"
+    return None
+
 def resolve_switch_call(insn) -> Optional[str]:
     """
     Try to resolve an indirect jump/call through a switch table.
@@ -210,60 +281,6 @@ def resolve_switch_call(insn) -> Optional[str]:
         return f"switch_jump_table -> 0x{addr:x}"
     
     return None
-def decompile_binary(binary_data: bytes, arch: str, mode: str) -> str:
-    """Decompile binary using capstone disassembler as a baseline."""
-    try:
-        from capstone import Cs, CS_ARCH_X86, CS_MODE_32, CS_MODE_64
-        
-        if arch == "x86" and mode == "32":
-            md = Cs(CS_ARCH_X86, CS_MODE_32)
-        elif arch == "x86_64" or (arch == "x86" and mode == "64"):
-            md = Cs(CS_ARCH_X86, CS_MODE_64)
-        elif arch == "arm":
-            md = Cs(CS_ARCH_ARM, CS_MODE_ARM)
-        else:
-            return f"Unsupported architecture: {arch}/{mode}"
-        
-        instructions = list(md.disasm(binary_data, 0x1000))
-        
-        # Detect switch patterns
-        detect_switch_patterns(instructions, binary_data)
-        
-        # Build output
-        output_lines = []
-        for insn in instructions:
-            vtable_info = None
-            switch_info = None
-            
-            # Check for vtable resolution
-            from main import resolve_vtable_call
-            vtable_info = resolve_vtable_call(insn)
-            if vtable_info:
-                line = f"{insn.mnemonic} {insn.op_str}  ; {vtable_info}"
-            else:
-                line = f"{insn.mnemonic} {insn.op_str}"
-            
-            # Check for switch resolution
-            switch_info = resolve_switch_call(insn)
-            if switch_info:
-                line += f"  ; {switch_info}"
-            
-            output_lines.append(line)
-        
-        if not output_lines:
-            return "No instructions decoded."
-        
-        return "\n".join(output_lines)
-        
-    except Exception as e:
-        return f"Decompilation error: {str(e)}"
-
-@app.get("/api/switches")
-async def list_switches():
-    """List all detected switches."""
-    return {"switches": [sw.model_dump() for sw in switches.values()]}
-
-
 
 def decompile_binary(binary_data: bytes, arch: str, mode: str) -> str:
     """Decompile binary using capstone disassembler as a baseline."""
@@ -285,14 +302,24 @@ def decompile_binary(binary_data: bytes, arch: str, mode: str) -> str:
         # Detect switch patterns
         detect_switch_patterns(instructions, binary_data)
         
+        # Detect PUSH+JMP call recovery patterns (issue #5747)
+        jmp_recoveries = detect_jmp_call_recovery(instructions)
+        
         # Build output
         output_lines = []
         for insn in instructions:
             vtable_info = None
             switch_info = None
+            jmp_info = None
             
             # Check for vtable resolution
+            from main import resolve_vtable_call
             vtable_info = resolve_vtable_call(insn)
+            
+            # Check for PUSH+JMP call recovery
+            from main import resolve_jmp_call_recovery
+            jmp_info = resolve_jmp_call_recovery(insn, jmp_recoveries)
+            
             if vtable_info:
                 line = f"{insn.mnemonic} {insn.op_str}  ; {vtable_info}"
             else:
@@ -302,6 +329,10 @@ def decompile_binary(binary_data: bytes, arch: str, mode: str) -> str:
             switch_info = resolve_switch_call(insn)
             if switch_info:
                 line += f"  ; {switch_info}"
+            
+            # Check for PUSH+JMP call recovery
+            if jmp_info:
+                line += f"  ; {jmp_info}"
             
             output_lines.append(line)
         
@@ -313,6 +344,13 @@ def decompile_binary(binary_data: bytes, arch: str, mode: str) -> str:
     except Exception as e:
         return f"Decompilation error: {str(e)}"
 
+@app.get("/api/switches")
+async def list_switches():
+    """List all detected switches."""
+    return {"switches": [sw.model_dump() for sw in switches.values()]}
+
+
+
 def resolve_vtable_call(insn) -> Optional[str]:
     """
     Try to resolve an indirect call through a vtable.
@@ -322,9 +360,6 @@ def resolve_vtable_call(insn) -> Optional[str]:
     """
     global vtables
     
-    # ... vtable resolution logic
-    # This is a simplified version - full implementation would
-    # search for vtable patterns in the binary
     op_str = insn.op_str.lower()
     
     # Look for [base+offset] patterns that might be vtable accesses
@@ -338,6 +373,7 @@ def resolve_vtable_call(insn) -> Optional[str]:
                     return f"vtable -> {entry.name}"
     
     return None
+
 
 if __name__ == "__main__":
     import uvicorn
