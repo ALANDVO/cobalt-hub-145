@@ -1,6 +1,18 @@
 # Changelog
 
+## 1.8.0 — work-in-progress checkpoint
+
+Partial code published for continued development. Known issues: STATUS.md.
+
 ## 1.7.0 — work-in-progress checkpoint
+
+### Added
+- JMP with PUSH return address recognition (issue #5747)
+  - Decompiler recognizes PUSH+JMP as CALL with return address
+  - Pattern: PUSH imm32 / JMP rel32 produces call_recovery annotation
+  - Output: `; call_recovery -> PUSH 0xADDRESS; JMP 0xTARGET`
+
+## 1.6.0 — work-in-progress checkpoint
 
 Partial code published for continued development. Known issues: STATUS.md.
 
