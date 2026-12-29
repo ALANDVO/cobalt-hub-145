@@ -49,7 +49,7 @@ Tests: `backend/test_switch.py - new test for switch pattern recognition`
 
 ### jmp-call-recovery — JMP with PUSH return address recognition (issue #5747)
 
-Status: planned
+Status: in_progress
 
 Acceptance:
 - Decompiler recognizes PUSH+JMP as CALL with return

@@ -55,7 +55,7 @@
     {
       "id": "jmp-call-recovery",
       "title": "JMP with PUSH return address recognition (issue #5747)",
-      "status": "planned",
+      "status": "in_progress",
       "acceptance": [
         "Decompiler recognizes PUSH+JMP as CALL with return",
         "Control flow continues after call instead of returning"
